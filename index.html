@@ -402,6 +402,7 @@ async function doCheckin(code) {
   if (busy) return; busy = true;
   try {
     const r = await api('checkin', { code: code });
+    if (r.denied) { handleCheckinResult(r); return; }  // flagged or cancelled: full-screen DO NOT ADMIT
     if (!r.ok) { showResult({ outcome: 'error', msg: r.msg }, code); return; }
     showResult(r);
     if (r.outcome === 'checked_in') { addRecent(r); refreshStats(); takePhoto({ ref: r.ref, name: r.name }); }
@@ -416,6 +417,7 @@ async function doWalkin(data) {
   if (busy) return; busy = true;
   try {
     const r = await api('walkin', data);
+    if (r.denied) { handleCheckinResult(r); return; }  // flagged or cancelled can't be walk-ins
     if (!r.ok) { showResult({ outcome: 'error', msg: r.msg }); return; }
     showResult(r);
     if (r.outcome === 'walk_in') { addRecent(Object.assign({ walkinId: r.walkinId, kind: 'Walk-in' }, r)); refreshStats(); takePhoto({ walkinId: r.walkinId, name: r.name }); }
@@ -523,8 +525,9 @@ async function runSearch() {
         : p.status === 'not_attending' ? '<span class="st-bad">Registered as not attending</span>'
         : p.status === 'unregistered' ? '<span class="st-bad">Didn\'t register</span>'
         : p.status === 'cancelled' ? '<span class="st-bad">Registration cancelled</span>'
+        : p.status === 'revoked' ? '<span class="st-bad">Do not admit</span>' + flagBadge(p)
         : p.status === 'walked_in' ? '<span class="st-warn">Walk-in, recorded ' + esc(p.checkedInAt) + '</span>' : 'Not checked in yet';
-      return '<li><div><div class="n">' + esc(p.name) + '<span class="tag">' + esc(p.kind) + '</span></div>' +
+      return '<li' + (p.flagged ? ' class="yep-row-revoked"' : '') + '><div><div class="n">' + esc(p.name) + '<span class="tag">' + esc(p.kind) + '</span></div>' +
         '<div class="s">' + esc([p.ref, p.lobOrCompany].filter(Boolean).join(', ')) + '</div><div class="s">' + st + '</div></div>' +
         (p.status === 'available' ? '<button class="btn" data-ref="' + esc(p.ref) + '">Check in</button>'
           : (p.status === 'unregistered' || p.status === 'not_attending' || p.status === 'cancelled') && p.email ? '<button class="btn walk" data-walk="' + esc(p.email) + '">Record walk-in</button>' : '') + '</li>';
@@ -737,6 +740,113 @@ $('#pRefresh').addEventListener('click', loadPrizes);
 
 /* ---------- start ---------- */
 if (store.get('token')) startBooth(); else view('pin');
+</script>
+<!--
+  DenyAlert.html — paste into the check-in / admin web app page(s).
+  If your pages use the include() pattern:   <?!= include('DenyAlert'); ?>
+  Otherwise, paste this whole block just before </body>.
+
+  Exposes:
+    handleCheckinResult(res, onNormal)  -> wraps your existing success handler
+    showDeniedAlert(res)                -> full-screen red DO NOT ADMIT alert
+    flagBadge(row)                      -> HTML badge for list/search rows
+-->
+<style>
+  #yepDenyOverlay{position:fixed;inset:0;z-index:99999;display:none;align-items:center;justify-content:center;
+    background:#b71c1c;color:#fff;font-family:inherit;text-align:center;padding:24px;
+    animation:yepDenyFlash .6s steps(2,start) 4}
+  #yepDenyOverlay.show{display:flex}
+  @keyframes yepDenyFlash{50%{background:#000}}
+  #yepDenyOverlay .box{max-width:560px;width:100%}
+  #yepDenyOverlay .icon{font-size:88px;line-height:1}
+  #yepDenyOverlay h1{font-size:44px;margin:8px 0 4px;letter-spacing:1px;font-weight:900}
+  #yepDenyOverlay .sub{font-size:18px;opacity:.95;margin-bottom:20px}
+  #yepDenyOverlay .who{background:rgba(0,0,0,.25);border-radius:12px;padding:16px;margin-bottom:20px}
+  #yepDenyOverlay .who .n{font-size:26px;font-weight:800}
+  #yepDenyOverlay .who .r{font-size:16px;opacity:.9;margin-top:4px}
+  #yepDenyOverlay button{background:#fff;color:#b71c1c;border:0;border-radius:10px;font-size:18px;font-weight:800;
+    padding:14px 28px;cursor:pointer;width:100%}
+  #yepDenyOverlay button[disabled]{opacity:.5;cursor:not-allowed}
+  .yep-badge-revoked{display:inline-block;background:#b71c1c;color:#fff;font-weight:800;font-size:11px;
+    letter-spacing:.5px;padding:3px 8px;border-radius:999px;text-transform:uppercase;vertical-align:middle}
+  tr.yep-row-revoked, .yep-row-revoked{background:#ffebee !important;text-decoration:line-through;
+    text-decoration-color:rgba(183,28,28,.5)}
+</style>
+
+<div id="yepDenyOverlay" role="alertdialog" aria-live="assertive" aria-modal="true">
+  <div class="box">
+    <div class="icon">⛔</div>
+    <h1>DO NOT ADMIT</h1>
+    <div class="sub">Access revoked. This ticket is cancelled and cannot be used.</div>
+    <div class="who">
+      <div class="n" id="yepDenyName"></div>
+      <div class="r" id="yepDenyRef"></div>
+    </div>
+    <div class="sub" style="font-size:15px">Please refer this person to the Engagement Team lead. Do not check them in.</div>
+    <button id="yepDenyAck" disabled>Acknowledged</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var overlay = document.getElementById('yepDenyOverlay');
+  var ack = document.getElementById('yepDenyAck');
+  var afterClose = null;
+
+  function beep() {
+    try {
+      var C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+      var ctx = new C();
+      [0, 0.35, 0.7].forEach(function (t) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'square'; o.frequency.value = 520;
+        g.gain.value = 0.25; o.connect(g); g.connect(ctx.destination);
+        o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.25);
+      });
+    } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]); } catch (e) {}
+  }
+
+  window.showDeniedAlert = function (res, onClose) {
+    res = res || {};
+    document.getElementById('yepDenyName').textContent = res.name || 'Flagged attendee';
+    document.getElementById('yepDenyRef').textContent = (res.ref ? res.ref + ' · ' : '') + 'Status: CANCELLED';
+    afterClose = onClose || null;
+    overlay.classList.add('show');
+    beep();
+    // Pause the camera scanner if one is exposed globally (common libraries)
+    try { if (window.html5QrCode && window.html5QrCode.pause) window.html5QrCode.pause(true); } catch (e) {}
+    // Prevent an accidental instant dismissal
+    ack.disabled = true;
+    setTimeout(function () { ack.disabled = false; ack.focus(); }, 1500);
+  };
+
+  ack.addEventListener('click', function () {
+    overlay.classList.remove('show');
+    try { if (window.html5QrCode && window.html5QrCode.resume) window.html5QrCode.resume(); } catch (e) {}
+    if (afterClose) { var f = afterClose; afterClose = null; f(); }
+  });
+
+  /**
+   * Wrap your existing withSuccessHandler callback:
+   *   google.script.run.withSuccessHandler(function (res) {
+   *     handleCheckinResult(res, existingSuccessFn);
+   *   }).checkIn(code);
+   */
+  window.handleCheckinResult = function (res, onNormal) {
+    if (res && (res.denied || res.code === 'ACCESS_REVOKED' || res.flagged)) {
+      showDeniedAlert(res);
+      return;
+    }
+    if (typeof onNormal === 'function') onNormal(res);
+  };
+
+  /** Use in list/search renderers:  html += row.name + ' ' + flagBadge(row); */
+  window.flagBadge = function (row) {
+    return row && row.flagged ? ' <span class="yep-badge-revoked" title="' +
+      String(row.flagReason || 'Access revoked').replace(/"/g, '&quot;') + '">Access revoked</span>' : '';
+  };
+})();
 </script>
 </body>
 </html>
