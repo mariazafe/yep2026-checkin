@@ -122,12 +122,12 @@
 <section class="controls" id="controls" hidden>
   <div class="crow">
     <div class="seg" role="group" aria-label="Roulette">
-      <button type="button" data-r="all" aria-pressed="true">All attendees<small id="n-all"></small></button>
-      <button type="button" data-r="conso" aria-pressed="false">Conso winners<small id="n-conso"></small></button>
-      <button type="button" data-r="reraffle" aria-pressed="false">Re-raffle<small id="n-reraffle"></small></button>
+      <button type="button" data-r="grand" aria-pressed="true">Grand prize<small id="n-grand"></small></button>
+      <button type="button" data-r="reraffle" aria-pressed="false">Re-raffle (consolation or grand)<small id="n-reraffle"></small></button>
     </div>
     <input id="prizeInput" type="text" placeholder="Prize being drawn, e.g. Cash ₱5,000" maxlength="120" aria-label="Prize">
     <select id="prizeSelect" hidden aria-label="Prize to re-raffle"></select>
+    <span id="grandNext" hidden style="align-self:center;font-weight:700"></span>
     <button class="btn" id="drawBtn">Draw</button>
     <span id="afterBtns" hidden style="display:flex;gap:10px;flex-wrap:wrap">
       <button class="btn ok" id="claimBtn">Winner is here</button>
@@ -149,8 +149,8 @@ const store = {
 };
 let device = store.get('device');
 if (!device) { device = Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('device', device); }
-const NAMES = { all: 'All attendees', conso: 'Consolation winners', reraffle: 'Re-raffle' };
-let roulette = 'all', info = null, current = null, spinning = false;
+const NAMES = { grand: 'Grand prize', all: 'Consolation prize', conso: 'Consolation winners', reraffle: 'Re-raffle' };
+let roulette = 'grand', info = null, current = null, spinning = false;
 
 async function api(action, data) {
   if (!API_URL || API_URL.indexOf('PASTE_') === 0) throw new Error('The API link hasn\'t been added to this page yet.');
@@ -190,19 +190,23 @@ async function refresh() {
     const r = await api('pools');
     if (!r.ok) return say(r.msg);
     info = r;
-    ['all', 'conso', 'reraffle'].forEach(k => { $('#n-' + k).textContent = ' (' + r.counts[k] + ')'; });
+    ['grand', 'reraffle'].forEach(k => { $('#n-' + k).textContent = ' (' + (r.counts[k] || 0) + ')'; });
+    // Grand prizes go in order from the bottom of the Grand Prizes tab up; the top one is drawn last.
+    $('#grandNext').textContent = r.nextGrand ? 'Next: ' + r.nextGrand.prize + ' (' + r.grandLeft + ' left)' : 'Every grand prize has a winner';
     $('#prizeSelect').innerHTML = r.rerafflePrizes.length
       ? r.rerafflePrizes.map(p => '<option value="' + p.tab + '|' + p.row + '">' + esc(p.label) + '</option>').join('')
       : '<option value="">No prizes need a re-raffle right now</option>';
-    $('#idleNote').textContent = r.counts.all + ' checked-in attendees in the draw.';
+    $('#idleNote').textContent = (r.counts.grand || 0) + ' people in the grand prize draw. Consolation winners not present go to Re-raffle.';
+    if (r.pending && !current) restorePending(r.pending); // a draw left open (page reloaded, another device)
     syncControls();
   } catch (e) { say(e.message); }
 }
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function syncControls() {
   $$('.seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.r === roulette ? 'true' : 'false'));
-  $('#prizeInput').hidden = roulette === 'reraffle';
+  $('#prizeInput').hidden = roulette === 'reraffle' || roulette === 'grand';
   $('#prizeSelect').hidden = roulette !== 'reraffle';
+  $('#grandNext').hidden = roulette !== 'grand';
   const pending = !!current;
   $('#afterBtns').hidden = !pending;
   $('#drawBtn').hidden = pending;
@@ -220,6 +224,8 @@ async function draw() {
     const v = $('#prizeSelect').value;
     if (!v) return say('No prizes need a re-raffle right now.');
     body.prizeTab = v.split('|')[0]; body.prizeRow = Number(v.split('|')[1]);
+  } else if (roulette === 'grand') {
+    if (!info || !info.nextGrand) return say('Every grand prize already has a winner.');
   } else {
     body.prize = $('#prizeInput').value.trim();
     if (!body.prize) { $('#prizeInput').focus(); return say('Type the prize being drawn first.'); }
@@ -227,7 +233,7 @@ async function draw() {
   spinning = true; syncControls();
   try {
     const r = await api('draw', body);
-    if (!r.ok) { spinning = false; syncControls(); return say(r.msg); }
+    if (!r.ok) { spinning = false; if (r.code === 'pending' && r.pending) restorePending(r.pending); syncControls(); return say(r.msg); }
     current = r;
     await spin(r);
   } catch (e) { say(e.message); }
@@ -334,6 +340,19 @@ function tick() {
     g.gain.setValueAtTime(0.05, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.04);
     o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.05);
   } catch (e) {}
+}
+
+// Show a draw that is still waiting for Winner is here / Not here / Cancel, so it can be finished.
+function restorePending(p) {
+  current = p; if (p.roulette && NAMES[p.roulette]) roulette = p.roulette;
+  $('#idleView').hidden = true; $('#drawView').hidden = false; fitArt();
+  $('#rouletteName').textContent = NAMES[roulette] || '';
+  $('#prizeName').textContent = p.prize || '';
+  $('#poolNote').textContent = 'This draw is waiting for a result. Choose Winner is here, Not here, or Cancel draw.';
+  buildWheel([p.winner.name], 0);
+  $('#winnerLabel').textContent = 'Drawn';
+  $('#winnerName').textContent = p.winner.name;
+  $('#winnerMeta').textContent = [p.winner.ref, p.winner.lob].filter(Boolean).join(', ');
 }
 
 async function resolve(outcome) {
