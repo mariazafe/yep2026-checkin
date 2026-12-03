@@ -192,7 +192,10 @@ async function refresh() {
     info = r;
     ['grand', 'reraffle'].forEach(k => { $('#n-' + k).textContent = ' (' + (r.counts[k] || 0) + ')'; });
     // Grand prizes go in order from the bottom of the Grand Prizes tab up; the top one is drawn last.
-    $('#grandNext').textContent = r.nextGrand ? 'Next: ' + r.nextGrand.prize + ' (' + r.grandLeft + ' left)' : 'Every grand prize has a winner';
+    $('#grandNext').textContent = r.nextGrand ? 'Next: ' + r.nextGrand.prize + ' (' + r.grandLeft + ' left)'
+      : (r.grandLeft ? 'No one eligible yet for the ' + r.grandLeft + ' prizes left' : 'Every grand prize has a winner');
+    // Prizes skipped because nobody fits their Pool. Only on the controls, which fade in presenter mode.
+    $('#grandNext').title = (r.grandSkipped || []).length ? 'Skipped for now (no one eligible): ' + r.grandSkipped.join(', ') : '';
     $('#prizeSelect').innerHTML = r.rerafflePrizes.length
       ? r.rerafflePrizes.map(p => '<option value="' + p.tab + '|' + p.row + '">' + esc(p.label) + '</option>').join('')
       : '<option value="">No prizes need a re-raffle right now</option>';
@@ -225,7 +228,7 @@ async function draw() {
     if (!v) return say('No prizes need a re-raffle right now.');
     body.prizeTab = v.split('|')[0]; body.prizeRow = Number(v.split('|')[1]);
   } else if (roulette === 'grand') {
-    if (!info || !info.nextGrand) return say('Every grand prize already has a winner.');
+    if (!info || !info.nextGrand) return say(info && info.grandLeft ? 'No one is eligible for the remaining grand prizes yet. Check the Grand Prize Status tab.' : 'Every grand prize already has a winner.');
   } else {
     body.prize = $('#prizeInput').value.trim();
     if (!body.prize) { $('#prizeInput').focus(); return say('Type the prize being drawn first.'); }
