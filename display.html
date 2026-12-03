@@ -63,6 +63,15 @@
   .meta { font-size: clamp(20px, 2.3vw, 36px); color: var(--gold-soft); margin-top: 2.5vh; max-width: 28ch; }
   body:not(.cam) .meta { margin-left: auto; margin-right: auto; }
   .meta.walk { color: #F4CE92; }
+  .seat { display: inline-flex; gap: 2.2vw; align-items: baseline; margin-top: 3vh; padding: 1.6vh 2.4vw; border: 3px solid var(--gold); border-radius: 18px; background: rgba(243, 233, 210, .06); }
+  .seat b { font-family: 'Fraunces', Georgia, serif; font-weight: 600; font-size: clamp(40px, 5.4vw, 104px); line-height: 1; color: #fff; }
+  .seat small { display: block; font-size: clamp(16px, 1.5vw, 26px); letter-spacing: .12em; text-transform: uppercase; color: var(--gold-soft); margin-bottom: .6vh; }
+  .zone { font-size: clamp(20px, 2.2vw, 36px); color: #DCE1DA; margin-top: 1.6vh; }
+  .merch { display: inline-block; margin-top: 2.4vh; padding: 1vh 1.8vw; border-radius: 999px; background: var(--gold); color: #10201D; font-weight: 700; font-size: clamp(20px, 2.2vw, 36px); }
+  body.seated .name { font-size: clamp(44px, 5.4vw, 104px); }
+  body.seated .meta { margin-top: 1.2vh; }
+  body.seated .wrap { padding-top: 0; }
+  .remind { margin: 2.4vh 0 0; font-size: clamp(18px, 1.9vw, 30px); color: var(--gold-soft); }
   [hidden] { display: none !important; }
   .hint { position: fixed; bottom: 14px; left: 0; right: 0; text-align: center; font-size: 14px; color: #7F8B88; transition: opacity .6s; }
   @media (prefers-reduced-motion: reduce) { .scene, .camwrap { transition: none; } }
@@ -82,11 +91,17 @@
     <div class="scene" id="idle">
       <div id="kvText" hidden><p class="eyebrow">Modern Filipiniana</p><h1>Year End Party 2026</h1><div class="rule"></div></div>
       <p class="sub" id="idleSub">Show your QR code at the booth to check in.</p>
+      <p class="remind">Registered attendees: please scan your QR code to check in, then collect your merch.</p>
     </div>
     <div class="scene hide" id="hello" aria-live="polite">
       <p class="eyebrow" id="helloEyebrow">Welcome</p>
       <div class="name" id="helloName"></div>
       <div class="meta" id="helloMeta"></div>
+      <div id="helloSeat" hidden>
+        <div class="seat"><div><small>Table</small><b id="seatTable"></b></div><div><small>Seat</small><b id="seatNo"></b></div></div>
+        <div class="zone" id="seatZone"></div>
+      </div>
+      <div class="merch" id="helloMerch" hidden>Please collect your merch at the merch booth</div>
     </div>
   </div>
 </div>
@@ -95,14 +110,14 @@
 <script>
 const idle = document.getElementById('idle'), hello = document.getElementById('hello');
 const camwrap = document.getElementById('camwrap'), video = document.getElementById('cam'), camlabel = document.getElementById('camlabel');
-let timer, flashTimer;
+let timer, flashTimer, lastGreet = null;
 
 function firstName(full) {
   const s = String(full || '').trim();
   if (s.indexOf(',') > -1) return (s.split(',')[1] || '').trim().split(/\s+/)[0] || s;
   return s.split(/\s+/)[0] || s;
 }
-function show(el) { [idle, hello].forEach(x => x.classList.toggle('hide', x !== el)); }
+function show(el) { [idle, hello].forEach(x => x.classList.toggle('hide', x !== el)); if (el === idle) document.body.classList.remove('seated'); }
 function frame(cls, label) {
   clearTimeout(flashTimer);
   camwrap.classList.remove('scanned', 'ok', 'warn', 'bad');
@@ -113,7 +128,8 @@ function frame(cls, label) {
 /* ---------- size the textile header to the screen ---------- */
 function fitArt() {
   const cam = document.body.classList.contains('cam');
-  const s = Math.min(innerWidth * (cam ? 0.5 : 0.78) / 911, innerHeight * (cam ? 0.3 : 0.62) / 512);
+  const seated = document.body.classList.contains('seated');
+  const s = Math.min(innerWidth * (cam ? 0.5 : 0.78) / 911, innerHeight * (seated ? (cam ? 0.2 : 0.26) : (cam ? 0.3 : 0.62)) / 512);
   document.getElementById('art').style.setProperty('--s', s.toFixed(4));
 }
 addEventListener('resize', fitArt);
@@ -137,16 +153,28 @@ function greet(m) {
   clearTimeout(timer);
   const E = document.getElementById('helloEyebrow'), N = document.getElementById('helloName'), M = document.getElementById('helloMeta');
   M.classList.remove('walk');
+  const S = document.getElementById('helloSeat'), MR = document.getElementById('helloMerch');
+  S.hidden = true; MR.hidden = true;
   let hold = 6000;
+  const seated = (m.outcome === 'checked_in' || m.outcome === 'already') && m.seat && m.seat.table;
+  if (seated) {
+    document.getElementById('seatTable').textContent = m.seat.table;
+    document.getElementById('seatNo').textContent = m.seat.seat || '-';
+    document.getElementById('seatZone').textContent = m.seat.zone || '';
+    S.hidden = false; hold = 12000;
+  }
+  if ((m.outcome === 'checked_in' || m.outcome === 'already') && m.merch) { MR.hidden = false; hold = Math.max(hold, 10000); }
+  document.body.classList.toggle('seated', !S.hidden || !MR.hidden);
+  lastGreet = (m.outcome === 'checked_in' || m.outcome === 'already') ? Object.assign({}, m, { at: Date.now() }) : null;
   if (m.outcome === 'checked_in') {
     E.textContent = m.kind === 'Guest' ? 'Welcome to SMA,' : 'Welcome,';
     N.textContent = firstName(m.name) + '!';
-    M.textContent = m.kind === 'Guest' ? 'We\'re so glad you could join us.' : 'You\'re checked in. Enjoy the night.';
+    M.textContent = m.kind === 'Guest' ? 'We\'re so glad you could join us.' : (seated ? 'You\'re checked in. Here\'s your seat:' : 'You\'re checked in. Our team will show you to your table.');
     frame('ok', 'Checked in');
   } else if (m.outcome === 'already') {
     E.textContent = 'Welcome back,';
     N.textContent = firstName(m.name) + '!';
-    M.textContent = 'You\'re already checked in.';
+    M.textContent = seated ? 'You\'re already checked in. Here\'s your seat:' : 'You\'re already checked in.';
     frame('ok', 'Already checked in');
   } else if (m.outcome === 'released') {
     E.textContent = 'Congratulations,';
@@ -185,7 +213,9 @@ if ('BroadcastChannel' in window) {
     else if (m.type === 'flash') {
       document.getElementById('smile').classList.remove('on');
       const f = document.getElementById('flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
-      timer = setTimeout(() => { show(idle); frame(''); }, 4000);
+      // After the check-in photo, show the person's seat again so they can read it.
+      if (lastGreet && Date.now() - lastGreet.at < 30000) { const g = lastGreet; timer = setTimeout(() => greet(g), 900); }
+      else timer = setTimeout(() => { show(idle); frame(''); }, 4000);
     }
     else if (m.type === 'scanned') { frame('scanned', 'Scanned. Checking…'); flashTimer = setTimeout(() => frame(''), 8000); }
     else greet(m);
