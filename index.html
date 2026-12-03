@@ -86,6 +86,10 @@
   .result.bad { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); } .result.bad .icon { background: var(--bad); }
   .result .who, .result .meta { color: var(--ink); }
   .result .retry { margin-top: 12px; }
+  .result .seatline { margin-top: 8px; font-size: 20px; color: var(--ink); }
+  .result .seatline b { font-size: 24px; }
+  .result .seatline.none { color: var(--warn); font-weight: 700; font-size: 16px; }
+  .result .seatline.merch { font-weight: 700; font-size: 17px; }
 
   .searchrow { display: flex; gap: 10px; }
   .searchrow input { flex: 1; }
@@ -353,7 +357,7 @@ window.yepGetStream = () => { const v = document.querySelector('#reader video');
 function sendToDisplay(r) {
   if (!displayChannel || !r) return;
   // Only what's safe to show the queue. No "not attending" wording on the public screen.
-  displayChannel.postMessage({ type: 'result', outcome: r.outcome, name: r.name || '', kind: r.kind || '', lob: r.lobOrCompany || '', t: Date.now() });
+  displayChannel.postMessage({ type: 'result', outcome: r.outcome, name: r.name || '', kind: r.kind || '', lob: r.lobOrCompany || '', seat: r.seat || null, merch: !!r.merch, t: Date.now() });
 }
 function pingDisplay(type) { if (displayChannel) displayChannel.postMessage({ type: type, t: Date.now() }); }
 
@@ -376,6 +380,13 @@ function showResult(r, retryValue) {
   const k = kinds[r.outcome] || kinds.error;
   let meta = '';
   if (r.outcome === 'already') meta = 'At ' + esc(r.checkedInAt) + ' by ' + esc(r.checkedInBy) + '.';
+  let seatLine = '';
+  if (r.outcome === 'checked_in' || r.outcome === 'already') {
+    seatLine = r.seat && r.seat.table
+      ? '<div class="seatline">Table <b>' + esc(r.seat.table) + '</b> · Seat <b>' + esc(r.seat.seat || '-') + '</b>' + (r.seat.zone ? ' · ' + esc(r.seat.zone) : '') + '</div>'
+      : '<div class="seatline none">No seat found on the Seat Plan. Check with the floor team.</div>';
+    if (r.merch) seatLine += '<div class="seatline merch">Remind them: collect their merch.</div>';
+  }
   if (r.outcome === 'not_attending' || r.outcome === 'unregistered' || r.outcome === 'cancelled') meta = 'They can come in as a walk-in: no meals, merch or raffle.';
   if (r.outcome === 'no_prize') meta = 'This code has no prizes waiting.' + (r.code ? ' Scanned: ' + esc(r.code) : '');
   if (r.outcome === 'walk_in') meta = 'Let them in. Not included in meals, merch or the raffle.';
@@ -386,7 +397,7 @@ function showResult(r, retryValue) {
     '<h3>' + k[2] + '</h3>' +
     (r.name ? '<div class="who">' + esc(r.name) + (r.kind === 'Guest' ? ' <span class="tag">Guest</span>' : '') + '</div>' +
       '<div class="meta">' + esc([r.ref, r.lobOrCompany].filter(Boolean).join(', ')) + '</div>' : '') +
-    (meta ? '<div class="meta">' + meta + '</div>' : '') +
+    (meta ? '<div class="meta">' + meta + '</div>' : '') + seatLine +
     (retryValue ? '<button class="btn retry" id="retryBtn">Try again: ' + esc(retryValue) + '</button>' : '') +
     ((r.outcome === 'not_attending' || r.outcome === 'unregistered' || r.outcome === 'cancelled') && r.email ? '<button class="btn walk retry" id="walkBtn">Record as walk-in</button>' : '') +
     '</div></div>';
