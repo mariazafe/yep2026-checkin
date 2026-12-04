@@ -68,6 +68,14 @@
   .btn.ok { background: #7CC49A; }
   .msg { color: var(--bad); font-weight: 700; margin: 8px auto 0; max-width: 1300px; min-height: 0; }
   .msg:empty { display: none; }
+  body.stagemode .controls, body.stagemode .gate { display: none !important; }
+  .soundgate { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(12, 19, 18, .82); color: var(--cream); font-size: clamp(20px, 2.4vw, 34px); text-align: center; cursor: pointer; padding: 24px; }
+  .soundgate b { display: block; font-family: 'Fraunces', Georgia, serif; font-size: clamp(30px, 4vw, 60px); margin-bottom: 10px; }
+  .lineup { max-width: 1300px; margin: 10px auto 0; font-size: 15px; }
+  .lineup summary { cursor: pointer; font-weight: 700; }
+  .lineup ol { margin: 8px 0 0; padding-left: 28px; columns: 2; column-gap: 40px; max-height: 40vh; overflow: auto; }
+  .lineup li { margin: 2px 0; break-inside: avoid; }
+  .lineup li.next { font-weight: 800; }
   body.present .controls { opacity: .08; transition: opacity .3s; }
   body.present .controls:hover, body.present .controls:focus-within { opacity: 1; }
 
@@ -134,8 +142,13 @@
       <button class="btn ghost" id="absentBtn">Not here, draw again</button>
       <button class="btn ghost" id="voidBtn">Cancel draw</button>
     </span>
+    <button class="btn ghost" id="stageBtn" title="Opens the audience screen. Drag it to the projector, click it once, then press F11.">Open stage screen</button>
     <button class="btn ghost" id="presentBtn" title="Fades the controls. Press F11 for full screen.">Presenter mode</button>
   </div>
+  <details class="lineup" id="lineup" hidden>
+    <summary id="lineupSum">Grand prize line-up</summary>
+    <ol id="lineupList"></ol>
+  </details>
   <p class="msg" id="msg" role="alert"></p>
 </section>
 
@@ -151,6 +164,19 @@ let device = store.get('device');
 if (!device) { device = Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('device', device); }
 const NAMES = { grand: 'Grand prize', all: 'Consolation prize', conso: 'Consolation winners', reraffle: 'Re-raffle' };
 let roulette = 'grand', info = null, current = null, spinning = false;
+
+/* ---------- stage screen ----------
+ * raffle.html          = host screen (laptop): PIN, buttons, prize line-up, pool counts.
+ * raffle.html?stage    = audience screen (projector): only the banner, wheel, prize and winner.
+ * The two talk through BroadcastChannel, so they must be open in the same browser on the same laptop.
+ */
+const STAGE = new URLSearchParams(location.search).has('stage');
+const stageCh = ('BroadcastChannel' in window) ? new BroadcastChannel('yep26-raffle') : null;
+let stageWin = null, lastStage = { type: 'idle' };
+const stageOpen = () => !!(stageWin && !stageWin.closed);
+function toStage(m) { if (STAGE || !stageCh) return; lastStage = m; stageCh.postMessage(m); }
+// Sound and confetti play on the stage screen; the host laptop stays quiet while a stage screen is open.
+const effectsHere = () => STAGE || !stageOpen();
 
 async function api(action, data) {
   if (!API_URL || API_URL.indexOf('PASTE_') === 0) throw new Error('The API link hasn\'t been added to this page yet.');
@@ -192,6 +218,10 @@ async function refresh() {
     info = r;
     ['grand', 'reraffle'].forEach(k => { $('#n-' + k).textContent = ' (' + (r.counts[k] || 0) + ')'; });
     // Grand prizes go in order from the bottom of the Grand Prizes tab up; the top one is drawn last.
+    // Prize line-up for the host, in draw order. Controls fade in presenter mode, so the audience doesn't see it.
+    const q = r.grandQueue || [];
+    $('#lineupSum').textContent = 'Grand prize line-up: ' + q.length + ' left (' + (r.counts.grand || 0) + ' eligible for the next one)';
+    $('#lineupList').innerHTML = q.map((p, i) => '<li' + (i === 0 ? ' class="next"' : '') + '>' + esc(p) + (i === 0 ? ' ← next' : '') + '</li>').join('');
     $('#grandNext').textContent = r.nextGrand ? 'Next: ' + r.nextGrand.prize + ' (' + r.grandLeft + ' left)'
       : (r.grandLeft ? 'No one eligible yet for the ' + r.grandLeft + ' prizes left' : 'Every grand prize has a winner');
     // Prizes skipped because nobody fits their Pool. Only on the controls, which fade in presenter mode.
@@ -210,6 +240,7 @@ function syncControls() {
   $('#prizeInput').hidden = roulette === 'reraffle' || roulette === 'grand';
   $('#prizeSelect').hidden = roulette !== 'reraffle';
   $('#grandNext').hidden = roulette !== 'grand';
+  $('#lineup').hidden = roulette !== 'grand' || !(info && (info.grandQueue || []).length);
   const pending = !!current;
   $('#afterBtns').hidden = !pending;
   $('#drawBtn').hidden = pending;
@@ -277,6 +308,7 @@ function buildWheel(names, winnerIdx) {
 }
 
 function spin(r) {
+  toStage({ type: 'spin', r: r });
   $('#idleView').hidden = true; $('#drawView').hidden = false; fitArt();
   $('#rouletteName').textContent = NAMES[r.roulette];
   $('#prizeName').textContent = r.prize;
@@ -303,14 +335,15 @@ function spin(r) {
     requestAnimationFrame(() => {
       sp.style.transition = 'transform ' + (reduce ? 0.3 : 8) + 's cubic-bezier(.12,.67,.1,1)';
       sp.style.transform = 'rotate(' + wheelTurn + 'deg)';
-      tickLoop(sp, step, reduce ? 0 : 8000);
+      if (effectsHere()) tickLoop(sp, step, reduce ? 0 : 8000);
     });
     const finish = () => {
       document.querySelector('#wheel .winslice').classList.add('win');
       $('#winnerLabel').textContent = 'And the winner is';
       $('#winnerName').textContent = r.winner.name;
       $('#winnerMeta').textContent = [r.winner.ref, r.winner.lob].filter(Boolean).join(', ');
-      chime(); confetti(); done();
+      if (effectsHere()) { chime(); confetti(); }
+      done();
     };
     sp.addEventListener('transitionend', finish, { once: true });
   });
@@ -347,13 +380,14 @@ function tick() {
 
 // Show a draw that is still waiting for Winner is here / Not here / Cancel, so it can be finished.
 function restorePending(p) {
-  current = p; if (p.roulette && NAMES[p.roulette]) roulette = p.roulette;
+  if (!STAGE) { current = p; if (p.roulette && NAMES[p.roulette]) roulette = p.roulette; toStage({ type: 'restore', p: p }); }
+  else if (p.roulette && NAMES[p.roulette]) roulette = p.roulette;
   $('#idleView').hidden = true; $('#drawView').hidden = false; fitArt();
   $('#rouletteName').textContent = NAMES[roulette] || '';
   $('#prizeName').textContent = p.prize || '';
-  $('#poolNote').textContent = 'This draw is waiting for a result. Choose Winner is here, Not here, or Cancel draw.';
+  $('#poolNote').textContent = STAGE ? '' : 'This draw is waiting for a result. Choose Winner is here, Not here, or Cancel draw.';
   buildWheel([p.winner.name], 0);
-  $('#winnerLabel').textContent = 'Drawn';
+  $('#winnerLabel').textContent = STAGE ? 'And the winner is' : 'Drawn';
   $('#winnerName').textContent = p.winner.name;
   $('#winnerMeta').textContent = [p.winner.ref, p.winner.lob].filter(Boolean).join(', ');
 }
@@ -367,7 +401,7 @@ async function resolve(outcome) {
     const r = await api('resolveDraw', { drawId: id, outcome: outcome });
     if (!r.ok) return say(r.msg);
     current = null;
-    if (outcome === 'Void') { $('#drawView').hidden = true; $('#idleView').hidden = false; fitArt(); }
+    if (outcome === 'Void') { $('#drawView').hidden = true; $('#idleView').hidden = false; fitArt(); toStage({ type: 'idle' }); }
     await refresh();
     if (outcome === 'Absent') draw();
   } catch (e) { say(e.message); }
@@ -413,7 +447,44 @@ function confetti() {
   })(start);
 }
 
-if (store.get('token')) showApp(); else showGate();
+if (STAGE) {
+  document.title = 'YEP 2026 raffle (stage)';
+  document.body.classList.add('stagemode');
+  $('#gate').hidden = $('#controls').hidden = true;
+  $('#stage').hidden = $('#art').hidden = false; $('#idleNote').textContent = ''; fitArt();
+  const showIdle = () => { $('#drawView').hidden = true; $('#idleView').hidden = false; fitArt(); };
+  if (stageCh) {
+    stageCh.onmessage = e => {
+      const m = e.data || {};
+      if (m.type === 'spin') spin(m.r);
+      else if (m.type === 'restore') restorePending(m.p);
+      else if (m.type === 'idle') showIdle();
+    };
+    stageCh.postMessage({ type: 'hello' }); // ask the host screen what to show right now
+  }
+  // Browsers only allow sound after a click on this window.
+  const g = document.createElement('div');
+  g.className = 'soundgate';
+  g.innerHTML = '<div><b>Stage screen</b>Drag this window to the projector, click here once to turn on sound, then press F11.</div>';
+  g.addEventListener('click', () => {
+    try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {}
+    g.remove();
+  });
+  document.body.appendChild(g);
+} else {
+  $('#stageBtn').addEventListener('click', () => {
+    stageWin = window.open('raffle.html?stage', 'yep26stage', 'popup,width=1280,height=720');
+    if (!stageWin) say('Your browser blocked the window. Allow pop-ups for this site, then try again.');
+  });
+  if (stageCh) stageCh.onmessage = e => {
+    if ((e.data || {}).type !== 'hello') return;
+    // A stage screen just opened: show it the current draw (without spinning again) or the idle screen.
+    if (current && current.winner) stageCh.postMessage({ type: 'restore', p: { prize: current.prize, roulette: current.roulette || roulette, winner: current.winner } });
+    else if (lastStage.type === 'spin') stageCh.postMessage({ type: 'restore', p: { prize: lastStage.r.prize, roulette: lastStage.r.roulette, winner: lastStage.r.winner } });
+    else stageCh.postMessage({ type: 'idle' });
+  };
+  if (store.get('token')) showApp(); else showGate();
+}
 </script>
 </body>
 </html>
